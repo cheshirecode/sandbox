@@ -8,6 +8,12 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  # Weekly run on main. Breaks from outside the repo show up with no push:
+  # main was green on 2026-09-22, then the srt-policy-packs checkout and the
+  # ubuntu-latest move to 26.04 broke CI, and nobody saw it until a PR on
+  # 2026-11-04 (main itself: 2026-12-12).
+  schedule:
+    - cron: "23 7 * * 1"
 
 jobs:
   static:
