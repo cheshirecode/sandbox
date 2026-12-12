@@ -85,6 +85,17 @@ RUN curl -fsSL "https://deb.nodesource.com/setup_${NODE_MAJOR}.x" | bash - >/dev
 RUN npm install -g @anthropic-ai/sandbox-runtime \
     && srt --version
 
+# Ubuntu 25.04+ hosts load the AppArmor profile bwrap-userns-restrict. It
+# attaches by path to /usr/bin/bwrap, also inside an apparmor=unconfined
+# container, and runs bwrap's child as unpriv_bwrap with no capabilities in a
+# nested user namespace. srt's apply-seccomp needs them, so every srt command
+# failed on such hosts: "apply-seccomp: write /proc/self/setgroups ...
+# Permission denied" (seen on GitHub ubuntu-26.04 runners). srt finds bwrap
+# on PATH, and /usr/local/bin comes first, so it runs this copy, which no
+# host profile names. The kernel.apparmor_restrict_unprivileged_userns=0
+# sysctl is still needed on those hosts (README "Identity isolation").
+RUN cp /usr/bin/bwrap /usr/local/bin/bwrap
+
 # Hermes Agent — pre-install via uv into /usr/local/lib/hermes-agent with global CLI wrapper
 RUN uv venv /usr/local/lib/hermes-agent --python python3 \
     && /usr/local/lib/hermes-agent/bin/pip install --no-cache-dir hermes-agent \

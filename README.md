@@ -114,6 +114,13 @@ Everything else is on host bind mounts and inspectable from your editor.
   first start; edit that copy to customize. Inside a container srt runs in
   `enableWeakerNestedSandbox` mode — weaker than host srt, still a real
   egress allowlist for untrusted commands.
+- srt on an Ubuntu 24.04+ host needs
+  `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`. Ubuntu
+  25.04+ also loads the AppArmor profile `bwrap-userns-restrict`, which
+  attaches to `/usr/bin/bwrap` and makes every srt command fail with
+  `apply-seccomp: write /proc/self/setgroups ... Permission denied`. The
+  image puts a copy of bwrap at `/usr/local/bin/bwrap`, which srt uses and
+  no host profile names, so you do not have to change that profile.
 - The policy content comes from the `generic-agent` pack of
   [srt-policy-packs](https://github.com/cheshirecode/srt-policy-packs); this
   repo is its first consumer. `srt-settings.json` is a **vendored** render of
