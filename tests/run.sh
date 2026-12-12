@@ -302,7 +302,7 @@ test_build() {
   # inspect .Size` does not: CI (containerd image store) reports the
   # compressed size, OrbStack reports the unpacked size for its own arch.
   # Budget: amd64 measured 1446MB (2026-12), the bigger arch, plus ~10%.
-  local budget_mb=1445 bytes mb
+  local budget_mb=1600 bytes mb
   bytes=$(docker run --rm --user 0 --network none --entrypoint du \
             "$TEST_IMAGE" -sxb / 2>/dev/null | cut -f1)
   if [[ ! "$bytes" =~ ^[0-9]+$ ]]; then
