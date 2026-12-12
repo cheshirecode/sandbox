@@ -298,13 +298,13 @@ test_build() {
   fi
 
   # Size budget: unpacked bytes of the image's file tree (`du` inside a
-  # container). `docker image inspect .Size` is not used: with the
-  # containerd image store (CI) it is the compressed size, and with other
-  # stores it is the unpacked size, so one budget cannot fit both.
-  local budget_mb="${SANDBOX_SIZE_BUDGET_MB:-1700}" bytes mb
+  # container). This gives the same number on every engine. `docker image
+  # inspect .Size` does not: CI (containerd image store) reports the
+  # compressed size, OrbStack reports the unpacked size for its own arch.
+  # Budget: amd64 measured 1446MB (2026-12), the bigger arch, plus ~10%.
+  local budget_mb=1445 bytes mb
   bytes=$(docker run --rm --user 0 --network none --entrypoint du \
             "$TEST_IMAGE" -sxb / 2>/dev/null | cut -f1)
-  echo "  DEBUG history_sum=$(docker history --human=false --format '{{.Size}}' "$TEST_IMAGE" | awk '{s+=$1} END{print s}') du=$bytes arch=$(docker image inspect "$TEST_IMAGE" --format '{{.Architecture}}')"
   if [[ ! "$bytes" =~ ^[0-9]+$ ]]; then
     fail "image size: du inside $TEST_IMAGE gave no number"
     return 1
