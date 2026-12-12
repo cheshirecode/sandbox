@@ -51,6 +51,19 @@ RUN curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
     && apt-get install -y --no-install-recommends gh ripgrep jq direnv bubblewrap socat \
     && rm -rf /var/lib/apt/lists/*
 
+# Docker CLIENT only (no dockerd, no containerd). It talks to the isolated
+# dind engine that `bin/sandbox.sh engine up` starts as a sibling container;
+# the sandbox never hosts an engine and never gets the host Docker socket.
+RUN install -m 0755 -d /etc/apt/keyrings \
+    && curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc \
+    && chmod a+r /etc/apt/keyrings/docker.asc \
+    && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu noble stable" \
+      > /etc/apt/sources.list.d/docker.list \
+    && apt-get update -qq \
+    && apt-get install -y --no-install-recommends docker-ce-cli docker-compose-plugin docker-buildx-plugin \
+    && rm -rf /var/lib/apt/lists/* \
+    && docker --version && docker compose version
+
 # Node via NodeSource — evidence-based from n=3 dogfood: every
 # repo (Next.js, Express, tape utility) needed Node + npm. Ubuntu apt
 # ships Node 18 which can't run vitest 4 / vite 8 (`node:util.styleText`
