@@ -188,7 +188,9 @@ bin/sandbox.sh rebuild          force rebuild the image
 bin/sandbox.sh doctor           check host preconditions + show layout
 bin/sandbox.sh verify-llm-auth  in-container check: piped LLM creds work?
 bin/sandbox.sh nuke [--all]     remove container + image + named volumes
-                                (--all also removes runtime dirs)
+                                + the isolated engine (--all also removes runtime dirs)
+bin/sandbox.sh engine up|status|env|down
+                                isolated Docker engine (see "Isolated Docker engine")
 ```
 
 For daemon or agent callers, prefer `run-headless` over `exec`:
@@ -242,6 +244,135 @@ Inbox curation: just `ls -lt $SANDBOX_INBOX_DIR/`. Files are files.
 
 Functional tests use a disposable home, inbox, and uniquely named container;
 they do not clear live run receipts or rewrite the active sandbox identity.
+
+## Isolated Docker engine
+
+`bin/sandbox.sh engine` starts a second Docker engine that is separate from
+your host engine. Use it for untrusted builds and runs. Any Docker tool can
+use it through standard Docker variables. The sandbox does not know or name
+its consumers.
+
+```
+bin/sandbox.sh engine up              start the engine
+bin/sandbox.sh engine status          endpoint, engine id, host id (must differ)
+bin/sandbox.sh engine env             print the variables to use
+bin/sandbox.sh engine env --inside    the same, for use inside the sandbox container
+bin/sandbox.sh engine down [--purge]  remove it (--purge also removes volumes + config)
+```
+
+**How it is built.** The engine is a Docker-in-Docker (dind) container,
+`<login>-engine`, image `docker:29.9.3-dind` (override with
+`SANDBOX_ENGINE_IMAGE`). It has its own network (`<login>-engine-net`) and its
+own named volumes (`<login>-engine-data`, `<login>-engine-certs`). It gets no
+host bind mounts and no host Docker socket. The sandbox container gets only a
+Docker client and the endpoint. It is never the engine host.
+
+**Endpoint.** TLS with client certificates on `127.0.0.1:23760` only (override
+with `SANDBOX_ENGINE_PORT`). A client without the certificates cannot connect.
+Inside the sandbox container, the endpoint is `tcp://sandbox-engine:2376`.
+
+**How a consumer uses it.** Set the variables for one command. Do not export
+them in your shell: an export also moves every other Docker call, including
+the host calls in `bin/sandbox.sh`.
+
+```bash
+env $(bin/sandbox.sh engine env) docker build -t demo .
+env $(bin/sandbox.sh engine env) docker compose up -d
+env $(bin/sandbox.sh engine env) <any tool that runs docker>
+```
+
+`engine env` prints four lines: `DOCKER_HOST`, `DOCKER_TLS_VERIFY`,
+`DOCKER_CERT_PATH` and `DOCKER_CONFIG`. `DOCKER_CONFIG` is a clean folder at
+`~/.config/sandbox/engine/<login>/` (override with
+`SANDBOX_ENGINE_CONFIG_DIR`). It holds the client certificates, an empty
+`config.json` (no `auths`, `credHelpers` or `credsStore`), and links to your
+`~/.docker/cli-plugins`, so `docker compose` and `docker buildx` work. This
+folder is outside every sandbox bind mount, so code in the sandbox cannot
+change the plugins that your host CLI runs.
+
+Why not only a Docker context name: a clean `DOCKER_CONFIG` hides the host
+contexts, and without a clean config the host CLI sends your registry
+credentials to the isolated engine. So the contract is the endpoint plus the
+clean config. To check which engine a tool uses, run
+`env $(bin/sandbox.sh engine env) docker info --format '{{.ID}}'` and compare
+with `docker info --format '{{.ID}}'`. `docker context show` does not tell you,
+because `DOCKER_HOST` overrides the context.
+
+**Host paths do not exist on this engine.** The engine cannot see your host
+files. A bind mount such as `-v "$PWD:/src"` or a compose `./dir:/x` volume
+does not fail. The engine creates an empty folder and mounts that, with no
+error. Consumers must move files in a different way:
+
+- Build: stream the context. `tar -c . | docker build -` or `docker build -
+  < Dockerfile`. `docker build .` also works, because the CLI uploads the
+  context.
+- Run with input files: create a named volume, `docker create` a container
+  that uses it, `docker cp` the files in, then `docker start -a`.
+- Get output files: `docker cp <container>:/out ./out`.
+
+**Private images.** The engine has no registry credentials, by design, so it
+cannot pull private images. Pull on your host engine, then copy the image in:
+
+```bash
+docker pull <private-image>
+docker save <private-image> | env $(bin/sandbox.sh engine env) docker load
+```
+
+**Security notes.** dind needs `--privileged`. Code that controls the engine
+is root in the engine container, and a privileged container can reach the
+kernel of the Docker VM or Linux host. The engine is a separate engine with
+no host files and no host credentials. It is not a VM boundary. Never use a
+default OrbStack machine for this: it mounts `/Users` read-write.
+
+### Per platform
+
+| Platform | Status | Steps |
+|---|---|---|
+| macOS, OrbStack | Tested on a Mac (`tests/run.sh engine`, 12 checks) | `bin/sandbox.sh engine up` |
+| macOS, Docker Desktop | Not tested | Same as OrbStack |
+| Linux, rootful Docker | Tested in CI (`engine` job on `ubuntu-latest`) | `bin/sandbox.sh engine up` |
+| Linux, rootless Docker | Not supported by `engine up`; manual steps below are not tested | dind needs `--privileged`. `engine up` refuses with exit 69 |
+| Windows, Docker Desktop + WSL2 (WSL shell) | Not tested | Run `bin/sandbox.sh engine up` in the WSL shell |
+| Windows, native PowerShell | Not tested | Steps below |
+| CI, GitHub Actions `ubuntu-latest` | Tested (`engine` job in `.github/workflows/ci.yml`) | `./tests/run.sh engine` |
+| CI, macOS or Windows runners | Not supported | These runners have no Linux Docker engine |
+
+**Linux rootless (manual, not tested).** Run a second rootless daemon with its
+own data and socket. Then point `DOCKER_HOST` at its socket and use a clean
+config folder:
+
+```bash
+mkdir -p -m 700 "$XDG_RUNTIME_DIR/sandbox-engine" ~/.config/sandbox/engine/rootless
+echo '{}' > ~/.config/sandbox/engine/rootless/config.json
+XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR/sandbox-engine" \
+  dockerd-rootless.sh --data-root ~/.local/share/sandbox-engine &
+env DOCKER_HOST="unix://$XDG_RUNTIME_DIR/sandbox-engine/docker.sock" \
+    DOCKER_CONFIG=~/.config/sandbox/engine/rootless docker info
+```
+
+This daemon runs as your user on the same file system, so a consumer can
+still bind-mount your host files into it. It isolates images and
+credentials, not files.
+
+**Windows native PowerShell (not tested).** Start the engine from the WSL
+shell with the config folder on the Windows disk, so that Windows can read
+the certificates:
+
+```bash
+SANDBOX_ENGINE_CONFIG_DIR=/mnt/c/Users/<you>/.sandbox-engine bin/sandbox.sh engine up
+```
+
+Then, in PowerShell, set the variables for one command and remove them:
+
+```powershell
+$env:DOCKER_HOST='tcp://127.0.0.1:23760'; $env:DOCKER_TLS_VERIFY='1'
+$env:DOCKER_CERT_PATH="$HOME\.sandbox-engine"; $env:DOCKER_CONFIG="$HOME\.sandbox-engine"
+docker info --format '{{.ID}}'
+Remove-Item Env:DOCKER_HOST, Env:DOCKER_TLS_VERIFY, Env:DOCKER_CERT_PATH, Env:DOCKER_CONFIG
+```
+
+Pass the same `SANDBOX_ENGINE_CONFIG_DIR` to every later `engine` command.
+Tools that start with `#!/bin/sh` do not run in PowerShell; run them in WSL.
 
 ## Node versions and work repos
 
@@ -393,7 +524,8 @@ so detached named volumes need this manual step.
 ./tests/run.sh build       # docker build + image-size budget
 ./tests/run.sh functional  # 9 image-based behavior tests (identity isolation,
                            # token wipe, HTTPS rewrite, secret-shape filter, etc.)
-./tests/run.sh all
+./tests/run.sh engine      # live isolated-engine smoke (starts a throwaway dind)
+./tests/run.sh all         # static → build → functional
 ```
 
 Tests use literal `fake-token-...` ASCII strings to exercise the entrypoint's

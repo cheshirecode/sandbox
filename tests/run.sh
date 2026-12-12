@@ -4,6 +4,7 @@
 #   tests/run.sh static       static lint only (shellcheck + sync + JSON parse)
 #   tests/run.sh build        docker build only
 #   tests/run.sh functional   run image-based behavior tests (requires built image)
+#   tests/run.sh engine       live isolated-engine smoke (dind; needs privileged)
 #   tests/run.sh all          static → build → functional
 #
 # Behavior tests use NON-SECRET fixture tokens (literal string "fake-token-xxxxx"
@@ -52,13 +53,39 @@ test_static() {
   fi
 
   if command -v shellcheck >/dev/null; then
-    if shellcheck --severity=warning bin/*.sh tools/*.sh tests/*.sh entrypoint.sh container-autosave.sh; then
+    if shellcheck --severity=warning bin/*.sh lib/*.sh tools/*.sh tests/*.sh entrypoint.sh container-autosave.sh; then
       ok "shellcheck"
     else
       fail "shellcheck"
     fi
   else
     say SKIP "shellcheck not installed"
+  fi
+
+  # Isolated engine invariants (lib/engine.sh). The engine container must
+  # get only named volumes: a host bind or the host docker.sock would join
+  # the isolated engine back to the host. No file may mount docker.sock.
+  if cat mounts.env docker-compose.yml lib/engine.sh bin/sandbox.sh | grep -v '^[[:space:]]*#' | grep -q 'docker\.sock'; then
+    fail "no host docker.sock in any mount declaration"
+  else
+    ok "no host docker.sock in any mount declaration"
+  fi
+  local engine_run
+  engine_run="$(sed -n '/^engine_up()/,/^}/p' lib/engine.sh | grep -v '^[[:space:]]*#')"
+  if grep -qE 'type=bind|--volume|[[:space:]]-v[[:space:]]' <<<"$engine_run"; then
+    fail "engine run uses only named volumes (found a bind)"
+  elif ! grep -q -- '--publish "127.0.0.1:' <<<"$engine_run" || ! grep -q 'DOCKER_TLS_CERTDIR=/certs' <<<"$engine_run"; then
+    fail "engine endpoint is TLS on 127.0.0.1 only"
+  else
+    ok "engine: named volumes only, TLS endpoint on 127.0.0.1"
+  fi
+  # The contract is only standard Docker variables, one per line.
+  local env_names
+  env_names="$(bash -c 'source lib/engine.sh 2>/dev/null; engine_env_lines tcp://h:1 /c' | cut -d= -f1 | tr '\n' ' ')"
+  if [[ "$env_names" == "DOCKER_HOST DOCKER_TLS_VERIFY DOCKER_CERT_PATH DOCKER_CONFIG " ]]; then
+    ok "engine env prints only standard Docker variables"
+  else
+    fail "engine env names: '$env_names'"
   fi
 
   # probe_env_secrets contract. The credential file is the only credential
@@ -693,13 +720,135 @@ test_functional() {
   fi
 }
 
+# --- Isolated engine (live) ------------------------------------------------
+# Brings up a THROWAWAY engine under a separate login, port and config dir,
+# so a real engine of the active profile is never touched. Proves:
+# separate engine, host cannot see its images, clean config, no binds,
+# TLS client certs required, and (when the test image exists) that the
+# sandbox image's Docker client reaches the engine over the engine network.
+test_engine() {
+  echo "=== engine ==="
+  local login="sbxenginetest$$" port="${SANDBOX_ENGINE_TEST_PORT:-23769}" cfg tag
+  cfg="$(mktemp -d "${TMPDIR:-/tmp}/sandbox-engine-test.XXXXXX")/config"
+  tag="sandbox-engine-smoke-$$:latest"
+  local sb=(env SANDBOX_LOGIN="$login" SANDBOX_ENGINE_PORT="$port" SANDBOX_ENGINE_CONFIG_DIR="$cfg" "$REPO_ROOT/bin/sandbox.sh")
+  # shellcheck disable=SC2064 # expand now: the values are fixed for this run
+  trap "${sb[*]} engine down --purge >/dev/null 2>&1 || true; rm -rf '$(dirname "$cfg")'" EXIT
+
+  if "${sb[@]}" engine up; then ok "engine up"; else fail "engine up"; return 1; fi
+  if "${sb[@]}" engine status; then ok "engine status: engine id differs from host id"; else fail "engine status"; fi
+
+  local envl
+  envl="$("${sb[@]}" engine env)"
+  # shellcheck disable=SC2086 # word splitting is the documented usage
+  if printf 'FROM busybox:1.36\nRUN echo isolated > /proof\n' \
+       | env $envl docker build -q -t "$tag" - >/dev/null; then
+    ok "build a tiny image on the isolated engine"
+  else
+    fail "build on the isolated engine"
+  fi
+  # shellcheck disable=SC2086
+  if env $envl docker image inspect "$tag" >/dev/null 2>&1; then
+    ok "isolated engine has the image"
+  else
+    fail "isolated engine lacks the image"
+  fi
+  if docker image inspect "$tag" >/dev/null 2>&1; then
+    fail "host engine can see the isolated image"
+  else
+    ok "host engine does not see the isolated image"
+  fi
+  # shellcheck disable=SC2086
+  if env $envl docker compose version >/dev/null 2>&1; then
+    ok "docker compose works under the clean config"
+  else
+    say SKIP "docker compose plugin not installed on this host"
+  fi
+
+  if python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(1 if set(d)&{"auths","credHelpers","credsStore"} else 0)' "$cfg/config.json"; then
+    ok "clean config: no auths, credHelpers or credsStore"
+  else
+    fail "clean config holds credentials"
+  fi
+
+  local mounts
+  mounts="$(docker inspect "$login-engine" --format '{{range .Mounts}}{{.Type}}:{{.Source}} {{end}}')"
+  if grep -qE 'bind:|docker\.sock' <<<"$mounts"; then
+    fail "engine has a host bind: $mounts"
+  else
+    ok "engine has no host binds and no host socket"
+  fi
+  if [[ "$(docker inspect "$login-engine" --format '{{range $p, $b := .HostConfig.PortBindings}}{{range $b}}{{.HostIp}}{{end}}{{end}}')" == "127.0.0.1" ]]; then
+    ok "engine port is bound to 127.0.0.1 only"
+  else
+    fail "engine port is not limited to 127.0.0.1"
+  fi
+  local empty_cfg
+  empty_cfg="$(mktemp -d)"
+  printf '{}\n' > "$empty_cfg/config.json"
+  if env -u DOCKER_CONTEXT DOCKER_HOST="tcp://127.0.0.1:$port" DOCKER_CONFIG="$empty_cfg" docker info >/dev/null 2>&1 \
+     || env -u DOCKER_CONTEXT DOCKER_HOST="tcp://127.0.0.1:$port" DOCKER_TLS_VERIFY=1 DOCKER_CERT_PATH="$empty_cfg" DOCKER_CONFIG="$empty_cfg" docker info >/dev/null 2>&1; then
+    fail "engine answers without client certificates"
+  else
+    ok "engine refuses clients without its certificates"
+  fi
+  rm -rf "$empty_cfg"
+
+  # docker save | docker load is the documented way to bring a host image in.
+  local loaded
+  loaded="sandbox-engine-load-$$:latest"
+  # shellcheck disable=SC2086
+  if docker image inspect busybox:1.36 >/dev/null 2>&1 || docker pull -q busybox:1.36 >/dev/null 2>&1; then
+    docker tag busybox:1.36 "$loaded"
+    if docker save "$loaded" | env $envl docker load -q >/dev/null && env $envl docker image inspect "$loaded" >/dev/null 2>&1; then
+      ok "docker save | docker load moves a host image into the engine"
+    else
+      fail "docker save | docker load into the engine"
+    fi
+    docker image rm "$loaded" >/dev/null 2>&1 || true
+  else
+    say SKIP "busybox not available on the host engine for the save|load check"
+  fi
+
+  # In-sandbox client: the sandbox image has only a Docker client. Join the
+  # engine network, as engine_attach_sandbox does for the real container.
+  if docker image inspect "$TEST_IMAGE" >/dev/null 2>&1; then
+    local certs out
+    certs="$(dirname "$cfg")/inner"
+    mkdir -p "$certs"; cp "$cfg"/ca.pem "$cfg"/cert.pem "$cfg"/key.pem "$certs"/; printf '{}\n' > "$certs/config.json"
+    chmod 0644 "$certs"/*.pem
+    out="$(docker run --rm --network "$login-engine-net" --user dev \
+      --mount "type=bind,source=$certs,target=/engine,readonly" \
+      -e DOCKER_HOST=tcp://sandbox-engine:2376 -e DOCKER_TLS_VERIFY=1 \
+      -e DOCKER_CERT_PATH=/engine -e DOCKER_CONFIG=/engine \
+      --entrypoint sh "$TEST_IMAGE" -c 'if [ -S /var/run/docker.sock ] || command -v dockerd >/dev/null; then echo daemon=yes; else echo daemon=no; fi; docker image inspect '"$tag"' --format ok' 2>&1)" || true
+    if grep -qx 'daemon=no' <<<"$out" && grep -qx ok <<<"$out"; then
+      ok "sandbox image: client only, reaches the engine at sandbox-engine:2376"
+    else
+      fail "sandbox image client check: $out"
+    fi
+  else
+    say SKIP "sandbox image $TEST_IMAGE not built; in-sandbox client check skipped"
+  fi
+
+  if "${sb[@]}" engine down --purge >/dev/null \
+     && ! docker ps -a --format '{{.Names}}' | grep -qx "$login-engine" \
+     && ! docker volume ls --format '{{.Name}}' | grep -q "^$login-engine" \
+     && [[ ! -e "$cfg" ]]; then
+    ok "engine down --purge removes container, volumes and config"
+  else
+    fail "engine down --purge left state behind"
+  fi
+}
+
 # --- Dispatch --------------------------------------------------------------
 case "${1:-all}" in
   static)     test_static ;;
   build)      test_build ;;
   functional) test_functional ;;
+  engine)     test_engine ;;
   all)        test_static; test_build && test_functional ;;
-  *) echo "usage: $0 {static|build|functional|all}" >&2; exit 2 ;;
+  *) echo "usage: $0 {static|build|functional|engine|all}" >&2; exit 2 ;;
 esac
 
 echo
