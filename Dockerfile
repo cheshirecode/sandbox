@@ -96,11 +96,18 @@ RUN npm install -g @anthropic-ai/sandbox-runtime \
 # sysctl is still needed on those hosts (README "Identity isolation").
 RUN cp /usr/bin/bwrap /usr/local/bin/bwrap
 
-# Hermes Agent — pre-install via uv into /usr/local/lib/hermes-agent with global CLI wrapper
+# Hermes Agent — pre-install via uv into /usr/local/lib/hermes-agent with global CLI wrapper.
+# `uv venv` makes a venv WITHOUT pip, so install with `uv pip --python`. The
+# old `bin/pip install ... || true` failed with "bin/pip: not found" on every
+# build and the `|| true` hid it: no image had hermes. A failed install now
+# fails the build. Pinned so CI tests the version a fresh build installs;
+# bump HERMES_AGENT_VERSION on purpose.
+ARG HERMES_AGENT_VERSION=0.19.0
 RUN uv venv /usr/local/lib/hermes-agent --python python3 \
-    && /usr/local/lib/hermes-agent/bin/pip install --no-cache-dir hermes-agent \
+    && uv pip install --no-cache --python /usr/local/lib/hermes-agent/bin/python \
+         "hermes-agent==${HERMES_AGENT_VERSION}" \
     && ln -sf /usr/local/lib/hermes-agent/bin/hermes /usr/local/bin/hermes \
-    || true
+    && test -x /usr/local/bin/hermes
 
 # --- User layer -------------------------------------------------------------
 # UID arg matters on Linux (real ownership on bind mounts); on macOS/OrbStack

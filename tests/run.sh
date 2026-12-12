@@ -635,6 +635,15 @@ test_functional() {
   fi
   cleanup_test_container
 
+  # Hermes Agent CLI. README and `bin/sandbox.sh hermes` promise it, but the
+  # old install line failed on every build and `|| true` hid that. --help
+  # does no network call (--version checks for updates).
+  if docker run --rm --user dev --entrypoint bash "$TEST_IMAGE" -lc 'hermes --help' >/dev/null 2>&1; then
+    ok "hermes installed in image (bin/sandbox.sh hermes works)"
+  else
+    fail "hermes missing from image"
+  fi
+
   # srt policy layer. Each inner script exits 93 when srt itself is missing,
   # so a missing binary fails the test instead of false-greening through the
   # "blocked" branch (the adjacent-pattern trap).
