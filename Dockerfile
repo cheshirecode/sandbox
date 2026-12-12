@@ -101,11 +101,10 @@ RUN cp /usr/bin/bwrap /usr/local/bin/bwrap
 # old `bin/pip install ... || true` failed with "bin/pip: not found" on every
 # build and the `|| true` hid it: no image had hermes. A failed install now
 # fails the build. Pinned so CI tests the version a fresh build installs;
-# bump HERMES_AGENT_VERSION on purpose.
-ARG HERMES_AGENT_VERSION=0.19.0
+# bump it here on purpose.
 RUN uv venv /usr/local/lib/hermes-agent --python python3 \
     && uv pip install --no-cache --python /usr/local/lib/hermes-agent/bin/python \
-         "hermes-agent==${HERMES_AGENT_VERSION}" \
+         "hermes-agent==0.19.0" \
     && ln -sf /usr/local/lib/hermes-agent/bin/hermes /usr/local/bin/hermes \
     && test -x /usr/local/bin/hermes
 
