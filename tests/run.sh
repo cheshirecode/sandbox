@@ -643,6 +643,15 @@ test_functional() {
   else
     fail "srt missing from image"
   fi
+  # The path matters: on Ubuntu 25.04+ hosts the bwrap-userns-restrict
+  # AppArmor profile attaches to /usr/bin/bwrap and breaks every srt command
+  # (see Dockerfile). Checked here so a host without that profile (macOS)
+  # still catches a lost copy.
+  if [[ "$(docker run --rm --entrypoint bash "$TEST_IMAGE" -lc 'command -v bwrap' 2>/dev/null)" == /usr/local/bin/bwrap ]]; then
+    ok "srt runs bwrap from /usr/local/bin (no host AppArmor profile attaches)"
+  else
+    fail "bwrap resolves to /usr/bin/bwrap; Ubuntu 25.04+ hosts break srt"
+  fi
   # srt default-policy upgrade: an UNEDITED stale default in the home volume
   # must be replaced by the current baked default (with a .bak), not kept
   # forever. Pre-seed a stale file, run the entrypoint, assert upgrade.
