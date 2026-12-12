@@ -452,6 +452,12 @@ Each instance gets its own container, image tag, and named volumes
 Workspace bind-mount is the worktree's parent dir, so projects don't
 collide.
 
+A worktree in its own folder (for example `sandbox-worktrees/x`) derives
+that folder as the workspace, with a new, empty `.sandbox-home`. `doctor`
+and `up` warn when the main checkout's workspace has a `.sandbox-home` and
+the derived one has none. Set `SANDBOX_WORKSPACE` (and `SANDBOX_LOGIN` for a
+separate container) in that worktree's `.envrc`.
+
 To see what's running across all instances: `bin/sandbox.sh status` (alias
 for `list`). To list raw Docker volumes: `docker volume ls`. `bin/sandbox.sh nuke` operates on the
 **current** `$SANDBOX_LOGIN` only, so one worktree's nuke doesn't

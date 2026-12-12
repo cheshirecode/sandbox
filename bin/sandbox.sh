@@ -53,7 +53,30 @@ source "$REPO_ROOT/mounts.env"
 source "$REPO_ROOT/lib/engine.sh"
 
 # --- Host preflight --------------------------------------------------------
+# A git worktree in its own folder (for example sandbox-worktrees/x) makes
+# that folder the derived workspace: a new, empty .sandbox-home, a different
+# projects dir, and the same container name as the main checkout. Nothing
+# said so; doctor printed "OK". Warn when the main checkout's workspace has a
+# .sandbox-home and this one has none. The README sibling layout
+# (../sandbox-foo next to the main checkout) shares the main workspace and
+# stays quiet.
+warn_worktree_workspace() {
+  [[ -z "${SANDBOX_WORKSPACE_SET:-}" ]] || return 0
+  [[ -d "$SANDBOX_HOME_DIR" ]] && return 0
+  local common main_dir here main_ws
+  common="$(cd "$SANDBOX_REPO_DIR" && git rev-parse --git-common-dir 2>/dev/null)" || return 0
+  main_dir="$(cd "$SANDBOX_REPO_DIR" && cd "$common/.." && pwd -P)" || return 0
+  here="$(cd "$SANDBOX_REPO_DIR" && pwd -P)"
+  [[ "$main_dir" == "$here" ]] && return 0
+  main_ws="$(dirname "$main_dir")"
+  [[ -d "$main_ws/.sandbox-home" ]] || return 0
+  echo "  WARN this checkout is a git worktree of $main_dir" >&2
+  echo "       derived workspace $SANDBOX_WORKSPACE has no .sandbox-home; $main_ws has one" >&2
+  echo "       set SANDBOX_WORKSPACE=$main_ws to use that layout (and SANDBOX_LOGIN for a separate container)" >&2
+}
+
 ensure_runtime_dirs() {
+  warn_worktree_workspace
   # PROJECTS_DIR is bind-mounted, and docker fails the run rather than creating
   # a missing bind source, so it belongs here with the other runtime dirs.
   mkdir -p "$SANDBOX_HOME_DIR" "$SANDBOX_INBOX_DIR" "$SANDBOX_PROJECTS_DIR"

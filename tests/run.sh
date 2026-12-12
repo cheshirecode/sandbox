@@ -245,6 +245,32 @@ json.loads(t)
     printf '%s\n' "$srt_sync_out"
     fail "srt-settings.json drifted from the pack (run tools/sync-srt-policy.sh)"
   fi
+
+  # A worktree in its own folder derives a new, empty workspace. doctor must
+  # warn; the main checkout and a sibling worktree (README layout) must not.
+  local wt wt_out
+  wt="$(mktemp -d "${TMPDIR:-/tmp}/sandbox-wt.XXXXXX")"
+  mkdir -p "$wt/oss/main" "$wt/oss/.sandbox-home"
+  git ls-files -z | tar --null -T - -cf - | tar -C "$wt/oss/main" -xf -
+  (cd "$wt/oss/main" && git init -q && git add -A \
+     && git -c user.name=t -c user.email=t@example.invalid commit -qm t \
+     && git worktree add -q "$wt/oss/main-worktrees/w" && git worktree add -q "$wt/oss/sibling") >/dev/null 2>&1
+  wt_doctor() { (cd "$1" && env -u SANDBOX_WORKSPACE -u SANDBOX_PROJECTS_DIR SANDBOX_LOGIN=wttest bin/sandbox.sh doctor 2>&1); }
+  wt_out="$(wt_doctor "$wt/oss/main-worktrees/w")"
+  if grep -q 'WARN this checkout is a git worktree' <<<"$wt_out" \
+     && grep -q "SANDBOX_WORKSPACE=[^ ]*/oss to use" <<<"$wt_out"; then
+    ok "doctor warns on a worktree whose derived workspace has no .sandbox-home"
+  else
+    printf '%s\n' "$wt_out"
+    fail "doctor did not warn on a nested worktree workspace"
+  fi
+  if wt_doctor "$wt/oss/main" | grep -q 'WARN this checkout' \
+     || wt_doctor "$wt/oss/sibling" | grep -q 'WARN this checkout'; then
+    fail "doctor warns on the main checkout or a sibling worktree"
+  else
+    ok "doctor stays quiet on the main checkout and a sibling worktree"
+  fi
+  rm -rf "$wt"
 }
 
 # --- Build -----------------------------------------------------------------
