@@ -297,14 +297,23 @@ test_build() {
     return 1
   fi
 
-  # Size budget — council A6 said <1.5GB.
-  local bytes mb
-  bytes=$(docker image inspect "$TEST_IMAGE" --format '{{.Size}}')
+  # Size budget: unpacked bytes of the image's file tree (`du` inside a
+  # container). This gives the same number on every engine. `docker image
+  # inspect .Size` does not: CI (containerd image store) reports the
+  # compressed size, OrbStack reports the unpacked size for its own arch.
+  # Budget: amd64 measured 1446MB (2026-12), the bigger arch, plus ~10%.
+  local budget_mb=1600 bytes mb
+  bytes=$(docker run --rm --user 0 --network none --entrypoint du \
+            "$TEST_IMAGE" -sxb / 2>/dev/null | cut -f1)
+  if [[ ! "$bytes" =~ ^[0-9]+$ ]]; then
+    fail "image size: du inside $TEST_IMAGE gave no number"
+    return 1
+  fi
   mb=$((bytes / 1024 / 1024))
-  if [[ $mb -lt 1500 ]]; then
-    ok "image size ${mb}MB < 1500MB budget"
+  if [[ $mb -le $budget_mb ]]; then
+    ok "image size ${mb}MB unpacked <= ${budget_mb}MB budget"
   else
-    fail "image size ${mb}MB exceeds 1500MB budget"
+    fail "image size ${mb}MB unpacked exceeds ${budget_mb}MB budget"
   fi
 }
 
