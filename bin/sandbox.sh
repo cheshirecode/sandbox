@@ -49,6 +49,8 @@ fi
 
 # shellcheck source=../mounts.env
 source "$REPO_ROOT/mounts.env"
+# shellcheck source=../lib/engine.sh
+source "$REPO_ROOT/lib/engine.sh"
 
 # --- Host preflight --------------------------------------------------------
 ensure_runtime_dirs() {
@@ -468,11 +470,13 @@ cmd_up() {
 
   if [[ $no_attach -eq 1 ]]; then
     wait_for_entrypoint_ready
+    engine_attach_sandbox
     echo "sandbox: container running, ready for \`bin/sandbox.sh exec\` or \`bin/sandbox.sh run-headless\` (no shell attached)"
     return
   fi
 
   wait_for_entrypoint_ready
+  engine_attach_sandbox
   docker exec -it "$CONTAINER_NAME" bash -l
 }
 
@@ -700,6 +704,7 @@ cmd_nuke() {
 
   echo "sandbox nuke: removing container, image, named volumes"
   docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
+  engine_down --purge >/dev/null
   docker image rm "$IMAGE_NAME:$IMAGE_TAG" >/dev/null 2>&1 || true
   for v in "$VOL_TOOLCHAINS" "$VOL_GH" "$VOL_CLAUDE" "$VOL_CODEX" "$VOL_HERMES"; do
     docker volume rm "$v" >/dev/null 2>&1 && echo "  removed volume $v" || true
@@ -992,6 +997,13 @@ Lifecycle (per-profile; add --profile=<name> to switch):
   bin/sandbox.sh test-repo <name>            clone+install+test in container
   bin/sandbox.sh verify-llm-auth             in-container LLM auth check
 
+Isolated Docker engine (dind sibling; no host socket, no host mounts):
+  bin/sandbox.sh engine up                   start it (TLS on 127.0.0.1)
+  bin/sandbox.sh engine status               endpoint + engine id vs host id
+  bin/sandbox.sh engine env [--inside]       per-command variables:
+                                             env \$(bin/sandbox.sh engine env) docker ...
+  bin/sandbox.sh engine down [--purge]       remove it (--purge: volumes too)
+
 Profile CRUD (config files at \$HOME/.config/sandbox/profiles/<name>.env):
   bin/sandbox.sh profile-new <name> [--login=<gh-login>] [--workspace=<dir>]
                                              create a profile config file
@@ -1040,6 +1052,7 @@ case "$cmd" in
   verify-llm-auth) cmd_verify_llm_auth ;;
   test-repo)       cmd_test_repo "$@" ;;
   nuke)            cmd_nuke "$@" ;;
+  engine)          cmd_engine "$@" ;;
   ""|-h|--help|help) usage ;;
   *) echo "sandbox: unknown subcommand '$cmd'" >&2; usage; exit 2 ;;
 esac
