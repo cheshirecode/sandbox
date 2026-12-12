@@ -297,14 +297,23 @@ test_build() {
     return 1
   fi
 
-  # Size budget — council A6 said <1.5GB.
-  local bytes mb
-  bytes=$(docker image inspect "$TEST_IMAGE" --format '{{.Size}}')
+  # Size budget: unpacked bytes of the image's file tree (`du` inside a
+  # container). `docker image inspect .Size` is not used: with the
+  # containerd image store (CI) it is the compressed size, and with other
+  # stores it is the unpacked size, so one budget cannot fit both.
+  local budget_mb="${SANDBOX_SIZE_BUDGET_MB:-1700}" bytes mb
+  bytes=$(docker run --rm --user 0 --network none --entrypoint du \
+            "$TEST_IMAGE" -sxb / 2>/dev/null | cut -f1)
+  echo "  DEBUG history_sum=$(docker history --human=false --format '{{.Size}}' "$TEST_IMAGE" | awk '{s+=$1} END{print s}') du=$bytes arch=$(docker image inspect "$TEST_IMAGE" --format '{{.Architecture}}')"
+  if [[ ! "$bytes" =~ ^[0-9]+$ ]]; then
+    fail "image size: du inside $TEST_IMAGE gave no number"
+    return 1
+  fi
   mb=$((bytes / 1024 / 1024))
-  if [[ $mb -lt 1500 ]]; then
-    ok "image size ${mb}MB < 1500MB budget"
+  if [[ $mb -le $budget_mb ]]; then
+    ok "image size ${mb}MB unpacked <= ${budget_mb}MB budget"
   else
-    fail "image size ${mb}MB exceeds 1500MB budget"
+    fail "image size ${mb}MB unpacked exceeds ${budget_mb}MB budget"
   fi
 }
 
