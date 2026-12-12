@@ -283,6 +283,9 @@ bin/sandbox.sh rebuild           force rebuild image
 bin/sandbox.sh doctor            host preflight + show detected layout
 bin/sandbox.sh verify-llm-auth   in-container: do piped LLM creds work?
 bin/sandbox.sh test-repo <name>  clone + install + test a cheshirecode/* repo
+bin/sandbox.sh engine up|status|env|down [--purge]
+                                 isolated dind engine; consumers use
+                                 env $(bin/sandbox.sh engine env) <docker tool>
 bin/sandbox.sh nuke [--all]      remove container + image + volumes
                                  (--all also removes .sandbox-home/, learnings-inbox/)
 ```
