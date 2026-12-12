@@ -81,12 +81,37 @@ jobs:
       - name: Functional tests
         run: ./tests/run.sh functional
 
+      # Same engine smoke as the `engine` job, but with the sandbox image
+      # present, so it also proves the image's Docker client (no daemon,
+      # no socket) reaches the isolated engine over the engine network.
+      - name: Isolated engine + in-sandbox client
+        run: ./tests/run.sh engine
+
       - name: Documented CI skips
         run: |
           echo "Skipped in CI (require interactive auth or platform):"
           echo "  - real gh auth login --with-token against api.github.com"
           echo "  - OrbStack-specific behavior (CI is Linux, no OrbStack)"
           echo "  - apt install package-discovery diff (slow, mirror-dependent)"
+
+  engine:
+    name: isolated engine smoke (dind)
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    needs: static
+    # Brings the isolated engine up on a rootful Linux host, builds a tiny
+    # image on it, and proves the host engine does not see that image.
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unset auth env for identity-isolation
+        run: |
+          echo "GITHUB_TOKEN=" >> "$GITHUB_ENV"
+          echo "GH_TOKEN=" >> "$GITHUB_ENV"
+      - name: Engine smoke
+        run: ./tests/run.sh engine
+      - name: Engine state removed
+        run: |
+          docker ps -a --format '{{.Names}}' | grep -- '-engine$' && exit 1 || echo "  OK no engine container left"
 
   fresh-machine-emulation:
     name: fresh-machine setup-from-scratch (Linux parity)
