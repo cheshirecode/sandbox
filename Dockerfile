@@ -82,7 +82,12 @@ RUN curl -fsSL "https://deb.nodesource.com/setup_${NODE_MAJOR}.x" | bash - >/dev
 # Containers lack privileged namespaces, so the default policy (see
 # srt-settings.json) sets enableWeakerNestedSandbox — weaker than host srt,
 # still a real deny-by-default egress allowlist for untrusted commands.
-RUN npm install -g @anthropic-ai/sandbox-runtime \
+# Pinned: unpinned installs picked up a newer srt whose nested-userns step
+# fails on GitHub ubuntu runners ("apply-seccomp: write /proc/self/setgroups
+# ... Permission denied"). 0.0.77 is the last version CI ran green with.
+# Bump deliberately and let the functional srt checks decide.
+ARG SRT_VERSION=0.0.77
+RUN npm install -g "@anthropic-ai/sandbox-runtime@${SRT_VERSION}" \
     && srt --version
 
 # Hermes Agent — pre-install via uv into /usr/local/lib/hermes-agent with global CLI wrapper
